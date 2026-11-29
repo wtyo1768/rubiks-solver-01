@@ -7,8 +7,8 @@
 // One run answers all 10 instances: reads MAKEFUN_INPUT_DIR/<id>/cube.txt,
 // writes MAKEFUN_OUTPUT_DIR/<id>/solution.txt (defaults /input, /output).
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------- cube model
@@ -67,9 +67,7 @@ for (let f = 0; f < 6; f++) {
 export const moveName = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 /** The inverse of move m (quarter <-> counter-quarter, half stays). */
 export const invertMove = (m) => (m % 3 === 1 ? m : m + (m % 3 === 0 ? 2 : -2));
-/** The face of move m. */
-const faceOf = (m) => (m / 3) | 0;
-/** Whether move m is a quarter turn of a U/D face (an odd corner permutation). */
+/** Whether move m is a quarter turn of any face (a 4-cycle of corners, hence an odd corner permutation). */
 const PARITY_FLIP = MOVES.map((mv) => {
   let inv = 0;
   for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) if (mv.cp[i] > mv.cp[j]) inv++;
@@ -200,18 +198,6 @@ export class Cube {
     }
     return c;
   }
-}
-
-/** Parse a move string ("U R2 F'") into move numbers, or null on a bad token. */
-export function parseMoves(text) {
-  const out = [];
-  for (const tok of text.split(/\s+/)) {
-    if (tok === '') continue;
-    const m = /^([URFDLB])([2']?)$/.exec(tok);
-    if (m === null) return null;
-    out.push(FACES.indexOf(m[1]) * 3 + (m[2] === '' ? 0 : m[2] === '2' ? 1 : 2));
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------- rotations
@@ -407,8 +393,6 @@ function buildMoveTable(size, set, get, moves) {
 const ALL18 = Array.from({ length: 18 }, (_, i) => i);
 /** Phase 2's moves: U, U2, U', R2, F2, D, D2, D', L2, B2. */
 export const MOVES2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
-const M2_INDEX = new Int8Array(18).fill(-1);
-MOVES2.forEach((m, i) => { M2_INDEX[m] = i; });
 
 let T = null;
 export function initMoveTables() {
@@ -449,7 +433,10 @@ export function initMoveTables() {
           if (ep[py[j]] !== -1) { ok = false; break; }
           ep[py[j]] = 3 + sy[j];
         }
-        if (ok) for (let i = 8; i < 12; i++) if (ep[i] >= 0 && ep[i] <= 5) { ok = false; break; }
+        // No slot guard is needed here: x and y are below 336, so their
+        // combination parts are below 56, and comboSlots(v, 3, 12) for
+        // v < 56 = C(8, 3) only ever yields slots 0..7 — the U/D slots —
+        // so no edge 0..5 can land in slots 8..11.
         if (!ok) continue;
         let r = 6;
         for (let i = 0; i < 12; i++) if (ep[i] === -1) ep[i] = r++;
@@ -557,7 +544,7 @@ export class Searcher {
     this.nodes = 0;
     this.budget = 0;
     this.best = null;
-    this.bestLen = 23;
+    this.bestLen = 30;
     this.stop = false;
     this.next1 = null; // allowed phase-1 moves by last face, this attempt
     this.next2 = null; // allowed phase-2 moves by last face, this attempt
@@ -663,8 +650,10 @@ export class Searcher {
       urtoul0: URtoULGet(cube),
       ubtodef0: UBtoDFGet(cube),
     };
-    const d1Cap = Math.min(this.bestLen, D1_MAX + 1);
-    for (let d1 = 0; d1 < d1Cap && !this.stop; d1++) {
+    // No precomputed cap: bestLen drops as phase 1 / phase 2 find shorter
+    // solutions, and a phase-1 depth at or above the current best can never
+    // improve it (d1 + d2 >= d1 >= bestLen), so re-check it every round.
+    for (let d1 = 0; d1 < this.bestLen && d1 <= D1_MAX && !this.stop; d1++) {
       this.phase1(0, d1, flip0, twist0, slice0, 6, s);
     }
     return this.best;
@@ -770,7 +759,7 @@ export function solveCube(cube, cubeIndex, nodesPerCube = NODES_PER_CUBE) {
   }
   const perAttempt = Math.floor(nodesPerCube / attempts.length);
   let bestMoves = null;
-  let bestLen = 23;
+  let bestLen = 30;
   for (let a = 0; a < attempts.length; a++) {
     const rng = mulberry32((0x9E3779B9 ^ Math.imul(cubeIndex + 1, 2654435761) ^ Math.imul(a + 1, 40503) ^ Math.imul(attempts[a].orderSeed + 1, 97)) >>> 0);
     searcher.search(attempts[a].cube, perAttempt, shuffledOrder(rng));
@@ -785,7 +774,6 @@ export function solveCube(cube, cubeIndex, nodesPerCube = NODES_PER_CUBE) {
     const short = shorten(cube, bestMoves, searcher, rngS, 100000);
     if (short.length < bestMoves.length) {
       bestMoves = short;
-      bestLen = short.length;
     }
   }
   return bestMoves;
@@ -798,7 +786,12 @@ function main() {
   const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   initMoveTables();
   initPruning();
-  const ids = readdirSync(I).sort();
+  // Only directories holding a cube.txt are cubes; stray files in the input
+  // directory (a README, a manifest, .DS_Store) are skipped, not fatal.
+  const ids = readdirSync(I, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && existsSync(join(I, d.name, 'cube.txt')))
+    .map((d) => d.name)
+    .sort();
   ids.forEach((id, idx) => {
     const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
     const cube = Cube.fromFacelets(facelets);
@@ -811,4 +804,6 @@ function main() {
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+// Compare canonical paths: argv[1] may be a symlink (common in grading
+// containers), in which case a plain string comparison silently skips main().
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]))) main();

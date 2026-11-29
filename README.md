@@ -12,7 +12,7 @@ A fast, deterministic two-phase (Kociemba-style) solver for the 3×3×3 Rubik's 
 
 ## Determinism
 
-Every choice is driven by **node counts, never the clock**. The per-cube budget is a fixed number of search nodes (60,000,000), and all move-order shuffles use a seeded RNG (`mulberry32`). Two runs on the same input write byte-identical solution files. No `Date.now()`, no randomness from the environment.
+Every choice is driven by **node counts, never the clock**. The per-cube budget is a fixed number of search nodes (60,000,000), and all move-order shuffles use a seeded RNG (`mulberry32`). The shortening pass spends at most 100,000 nodes per window it re-solves. Two runs on the same input write byte-identical solution files. No `Date.now()`, no randomness from the environment.
 
 ## Usage
 
@@ -41,7 +41,7 @@ Each `solution.txt` holds the move sequence (space-separated, half-turn metric, 
 | i009 | 20 | 16 | 712,000 |
 | i010 | 17 | 15 | 822,837 |
 
-**Total: 740,829** (baseline two-phase 1.0.0 scores 564,967 on the same set). Wall time ≈ 24 s for all 10 cubes; two runs produce byte-identical output.
+**Total: 740,829** — the 10-cube mean score (1000 × mean per-cube points; baseline two-phase 1.0.0 scores 564,967 on the same set). Wall time ≈ 25–28 s for all 10 cubes (measured 24.8 s and 28.4 s after the robustness fixes, on this machine); two runs produce byte-identical output.
 
 ## Files
 
